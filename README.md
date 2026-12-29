@@ -11,7 +11,7 @@ Saved M2 model outputs ──┘
 
 - **Backend:** FastAPI and SQLite, with topology, telemetry, prediction, alert, governance, and copilot endpoints.
 - **Dashboard:** Streamlit operator UI. It can run in mock mode or connect to the local API.
-- **Demo feeder:** Writes changing simulated link telemetry, injects periodic latency events, and replays saved M2 JSONL predictions.
+- **Demo feeder:** Writes changing simulated link telemetry, cycles through six labeled fault types, keeps alert history, and replays saved M2 JSONL predictions.
 - **M2:** Synthetic-data anomaly and five-minute fault-prediction models, with model artifacts and evaluation outputs in `M2-AI-ML/`.
 
 The backend now has a loopback-only Ollama integration and local document retrieval over project runbooks and architecture notes. It uses SQLite alert/prediction context plus retrieved local passages in the prompt. If Ollama or its model is unavailable, the API returns a transparent local context fallback. Some backend ML endpoints are still placeholders. This is local RAG wiring, but the model weights are provisioned separately and the deployment still needs offline verification.

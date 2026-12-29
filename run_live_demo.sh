@@ -28,7 +28,7 @@ sleep 3
 (
   cd "$ROOT"
   "$BACKEND_VENV/bin/python" integration/run_dynamic_demo.py \
-    --interval-seconds 5 --fault-every-seconds 60 --fault-duration-seconds 25
+    --interval-seconds 5 --fault-every-seconds 20 --fault-duration-seconds 8
 ) &
 SIM_PID=$!
 

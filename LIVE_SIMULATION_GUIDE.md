@@ -4,7 +4,7 @@
 
 The project already included `integration/run_dynamic_demo.py`, but it was easy to miss and required several services to be started in the correct order. This package adds one-click launch scripts and a clear runbook.
 
-The feeder continuously creates a new timestamped sample for every MPLS link, updates link health and 15/30-minute risk fields in the local SQLite database, opens/resolves demo alerts, and replays the saved outputs from the trained M2 models into the router-prediction table. The API serves those changing database records to the Streamlit dashboard.
+The feeder continuously creates a new timestamped sample for every MPLS link, updates link health and 15/30-minute risk fields in the local SQLite database, cycles through six labeled demo anomalies, and replays the saved outputs from the trained M2 models into the router-prediction table. The API serves those changing database records to the Streamlit dashboard.
 
 **Important distinction:** this is live *simulated* telemetry. It is generated locally on your laptop and is not being collected from physical routers. The M2 router predictions are replayed from the saved model-output JSONL; the link-level demo risk values are calculated by the existing integration feeder. Do not describe those link-level demo scores as fresh inference from the trained M2 models.
 
@@ -72,11 +72,13 @@ Stop the simulator with Ctrl+C. Keep the API and dashboard running until you fin
 
 ## Demo controls / fault scenario
 
-The default feeder writes one cycle every 5 seconds. It injects a short latency event periodically and rotates the affected link. To make the event happen sooner, use:
+The default feeder writes one cycle every 5 seconds. It injects a different labeled fault every 20 seconds and rotates the affected link. Across roughly two minutes, the demo cycles through latency spike, packet loss, congestion, jitter storm, link flap, and device failure. To run the sequence faster, use:
 
 ```powershell
 python integration/run_dynamic_demo.py --interval-seconds 2 --fault-every-seconds 20 --fault-duration-seconds 8
 ```
+
+The Anomaly & Fault Intelligence page keeps prior demo alerts, shows a count for each detected type, and explains each type in plain language. Alert details include the simulated telemetry values that support the label. These are controlled simulator scenarios, not faults detected on real equipment.
 
 Use a longer interval for a slower, easier-to-explain demonstration. Do not run two feeders against the same database at the same time.
 

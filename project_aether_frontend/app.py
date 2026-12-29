@@ -16,6 +16,25 @@ ROOT = Path(__file__).parent
 st.set_page_config(page_title="PROJECT AETHER | Secure MPLS Operations", page_icon="◢", layout="wide", initial_sidebar_state="expanded")
 st.markdown(f"<style>{(ROOT / 'assets' / 'style.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
+ANOMALY_GUIDE = {
+    "latency_spike": "Link response time is much higher than usual.",
+    "packet_loss": "Some network packets are not reaching their destination.",
+    "congestion": "The link is carrying too much traffic.",
+    "jitter_storm": "Packet delay is changing rapidly, which can affect calls and video.",
+    "link_flap": "The link appears unstable and may be repeatedly dropping and reconnecting.",
+    "device_failure": "The link or device appears unavailable based on severe loss or no traffic.",
+}
+
+
+def anomaly_label(value):
+    key = str(value or "unknown").lower()
+    return key.replace("_", " ").title()
+
+
+def anomaly_explanation(value):
+    return ANOMALY_GUIDE.get(str(value or "").lower(), "Review the alert details and telemetry for this event.")
+
+
 client = AetherClient(settings, mock=settings.MOCK_MODE)
 PAGES = [
     ("OVERVIEW", [("Dashboard", "▦")]),
@@ -472,8 +491,31 @@ def render_anomaly_fault_page():
     c.metric("Warnings", len(warning))
 
     if alerts:
-        df = pd.DataFrame(alerts)
+        display_alerts = [
+            {
+                **alert,
+                "anomaly_type": anomaly_label(alert.get("anomaly_type")),
+                "what_it_means": anomaly_explanation(alert.get("anomaly_type")),
+            }
+            for alert in alerts
+        ]
+        df = pd.DataFrame(display_alerts)
         st.dataframe(df, use_container_width=True, hide_index=True)
+
+        type_counts = pd.Series(
+            [anomaly_label(alert.get("anomaly_type")) for alert in alerts]
+        ).value_counts()
+        st.markdown("#### Detected anomaly types")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {"Anomaly type": name, "Alerts": int(count), "Meaning": anomaly_explanation(name.lower().replace(" ", "_"))}
+                    for name, count in type_counts.items()
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
 
         if "id" in df.columns:
             selected = st.selectbox(

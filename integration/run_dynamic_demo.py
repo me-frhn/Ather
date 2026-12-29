@@ -27,6 +27,37 @@ from database import SessionLocal  # noqa: E402
 from models import Alert, Link, Prediction, RouterPrediction, TelemetrySample  # noqa: E402
 from seed import LINKS, seed_database  # noqa: E402
 
+FAULT_TYPES = (
+    "latency_spike",
+    "packet_loss",
+    "congestion",
+    "jitter_storm",
+    "link_flap",
+    "device_failure",
+)
+
+
+def classify_anomaly(
+    utilization_pct: float,
+    latency_ms: float,
+    packet_loss_pct: float,
+    jitter_ms: float,
+) -> str:
+    """Classify the strongest observed symptom using explicit demo thresholds."""
+    if packet_loss_pct >= 8.0 or (utilization_pct <= 5.0 and latency_ms >= 80.0):
+        return "device_failure"
+    if packet_loss_pct >= 2.0 and jitter_ms >= 10.0 and latency_ms >= 35.0:
+        return "link_flap"
+    if packet_loss_pct >= 2.0:
+        return "packet_loss"
+    if jitter_ms >= 8.0:
+        return "jitter_storm"
+    if utilization_pct >= 85.0:
+        return "congestion"
+    if latency_ms >= 40.0:
+        return "latency_spike"
+    return "normal"
+
 
 def load_router_replay(path: Path) -> dict[str, list[dict[str, Any]]]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -53,20 +84,38 @@ def load_router_replay(path: Path) -> dict[str, list[dict[str, Any]]]:
     return dict(grouped)
 
 
-def make_link_sample(link_index: int, cycle: int, rng: random.Random, inject_fault: bool) -> dict[str, float | str]:
+def make_link_sample(
+    link_index: int,
+    cycle: int,
+    rng: random.Random,
+    inject_fault: str | None,
+) -> dict[str, float | str | bool]:
     phase = cycle * 0.31 + link_index * 0.9
     utilization = 48.0 + 16.0 * math.sin(phase) + rng.uniform(-4.0, 4.0)
     latency = 18.0 + 3.0 * math.sin(phase / 1.7) + rng.uniform(-1.2, 1.2)
     packet_loss = max(0.0, 0.12 + rng.uniform(-0.1, 0.16))
     jitter = max(0.2, 2.4 + rng.uniform(-0.5, 0.7))
 
-    fault_class = "normal"
-    if inject_fault:
-        fault_class = "latency_spike"
-        utilization = min(98.0, utilization + 23.0)
-        latency += 34.0
-        packet_loss += 1.5
-        jitter += 7.0
+    if inject_fault == "latency_spike":
+        latency += 43.0
+    elif inject_fault == "packet_loss":
+        packet_loss += 4.5
+    elif inject_fault == "congestion":
+        utilization = min(98.0, utilization + 43.0)
+        latency += 15.0
+    elif inject_fault == "jitter_storm":
+        jitter += 18.0
+    elif inject_fault == "link_flap":
+        latency += 25.0
+        packet_loss += 3.0
+        jitter += 14.0
+    elif inject_fault == "device_failure":
+        utilization = 0.0
+        latency += 95.0
+        packet_loss += 12.0
+        jitter += 30.0
+
+    detected_class = classify_anomaly(utilization, latency, packet_loss, jitter)
 
     pressure = (
         max(0.0, latency - 22.0) * 0.012
@@ -75,8 +124,10 @@ def make_link_sample(link_index: int, cycle: int, rng: random.Random, inject_fau
         + max(0.0, jitter - 3.0) * 0.01
     )
     p15 = max(0.02, min(0.98, 0.04 + pressure))
+    if inject_fault:
+        p15 = max(0.62, p15)
     p30 = max(p15, min(0.99, p15 + 0.06))
-    anomaly = p15 >= 0.58
+    anomaly = detected_class != "normal" or inject_fault is not None
     severity = "CRITICAL" if p15 >= 0.82 else "HIGH" if p15 >= 0.58 else "WARNING" if p15 >= 0.35 else "LOW"
 
     return {
@@ -88,7 +139,7 @@ def make_link_sample(link_index: int, cycle: int, rng: random.Random, inject_fau
         "anomaly_score": round(min(0.99, p15), 4),
         "p15": round(p15, 4),
         "p30": round(p30, 4),
-        "fault_class": fault_class if anomaly else "normal",
+        "fault_class": inject_fault or detected_class,
         "risk_level": severity.lower(),
         "anomaly": anomaly,
         "severity": severity,
@@ -102,13 +153,15 @@ def write_cycle(
     interval_seconds: float,
     fault_every_seconds: float,
     fault_duration_seconds: float,
-) -> tuple[int, str | None, float]:
+) -> tuple[int, str | None, str | None, float]:
     now = datetime.now(timezone.utc)
     period_ticks = max(2, round(fault_every_seconds / interval_seconds))
     fault_ticks = min(period_ticks - 1, max(1, round(fault_duration_seconds / interval_seconds)))
     phase = cycle % period_ticks
     fault_link_index = (cycle // period_ticks) % len(LINKS)
     active_fault_link = LINKS[fault_link_index][0] if phase < fault_ticks else None
+    event_index = cycle // period_ticks
+    active_fault_type = FAULT_TYPES[event_index % len(FAULT_TYPES)] if active_fault_link else None
 
     with SessionLocal.begin() as db:
         links = {link.id: link for link in db.scalars(select(Link)).all()}
@@ -120,7 +173,8 @@ def write_cycle(
         for index, (link_id, _source, _target) in enumerate(LINKS):
             if link_id not in links:
                 continue
-            metrics = make_link_sample(index, cycle, rng, link_id == active_fault_link)
+            injected_type = active_fault_type if link_id == active_fault_link else None
+            metrics = make_link_sample(index, cycle, rng, injected_type)
             highest_risk = max(highest_risk, float(metrics["p15"]))
             link = links[link_id]
             link.utilization_pct = float(metrics["utilization_pct"])
@@ -166,13 +220,24 @@ def write_cycle(
             prediction.history = (list(prediction.history or []) + [float(metrics["p15"])])[-12:]
 
             if metrics["anomaly"]:
-                alert_id = f"DEMO-{link_id.upper()}"
+                anomaly_type = str(metrics["fault_class"])
+                alert_id = f"DEMO-{anomaly_type.upper()}-{link_id.upper()}"
                 active_demo_ids.add(alert_id)
                 alert = db.get(Alert, alert_id)
                 payload = {
                     "id": alert_id,
-                    "summary": f"Local demo replay detected elevated latency on {link_id}.",
+                    "summary": (
+                        f"Detected {anomaly_type.replace('_', ' ')} on {link_id} "
+                        "from simulated telemetry."
+                    ),
                     "source": "generated demo telemetry",
+                    "anomaly_type": anomaly_type,
+                    "evidence": [
+                        f"Utilization: {metrics['utilization_pct']}%",
+                        f"Latency: {metrics['latency_ms']} ms",
+                        f"Packet loss: {metrics['packet_loss_pct']}%",
+                        f"Jitter: {metrics['jitter_ms']} ms",
+                    ],
                     "telemetry": {
                         "latency_ms": metrics["latency_ms"],
                         "packet_loss_pct": metrics["packet_loss_pct"],
@@ -236,15 +301,15 @@ def write_cycle(
                 for key, value in values.items():
                     setattr(router_row, key, value)
 
-    return len(links), active_fault_link, highest_risk
+    return len(links), active_fault_link, active_fault_type, highest_risk
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--predictions", type=Path, default=DEFAULT_M2_FILE)
     parser.add_argument("--interval-seconds", type=float, default=5.0)
-    parser.add_argument("--fault-every-seconds", type=float, default=60.0)
-    parser.add_argument("--fault-duration-seconds", type=float, default=25.0)
+    parser.add_argument("--fault-every-seconds", type=float, default=20.0)
+    parser.add_argument("--fault-duration-seconds", type=float, default=8.0)
     parser.add_argument("--max-cycles", type=int, default=0, help="0 runs until Ctrl+C; use 1 for a one-cycle smoke check")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -264,7 +329,7 @@ def main() -> int:
     cycle = 0
     try:
         while args.max_cycles == 0 or cycle < args.max_cycles:
-            link_count, fault_link, highest_risk = write_cycle(
+            link_count, fault_link, fault_type, highest_risk = write_cycle(
                 cycle,
                 router_replay,
                 rng,
@@ -272,7 +337,11 @@ def main() -> int:
                 args.fault_every_seconds,
                 args.fault_duration_seconds,
             )
-            fault_text = f"latency demo event on {fault_link}" if fault_link else "no injected link event"
+            fault_text = (
+                f"{fault_type} detected on {fault_link}"
+                if fault_link and fault_type
+                else "no injected link event"
+            )
             print(
                 f"cycle={cycle + 1} links={link_count} routers={len(router_replay)} "
                 f"max_link_risk={highest_risk:.1%} {fault_text}"

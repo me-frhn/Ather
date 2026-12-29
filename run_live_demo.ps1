@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param(
     [double]$IntervalSeconds = 5,
-    [double]$FaultEverySeconds = 60,
-    [double]$FaultDurationSeconds = 25
+    [double]$FaultEverySeconds = 20,
+    [double]$FaultDurationSeconds = 8
 )
 
 $ErrorActionPreference = "Stop"
