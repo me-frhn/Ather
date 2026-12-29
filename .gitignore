@@ -1,0 +1,17 @@
+# Local Python environments and generated runtime files
+.venv/
+.venv-*/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+.env
+.env.*.local
+.streamlit/secrets.toml
+Thumbs.db
+.DS_Store
+
+# Local AETHER database
+project_aether_backend/aether.db
+project_aether_backend/aether.db-shm
+project_aether_backend/aether.db-wal
